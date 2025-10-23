@@ -2,6 +2,9 @@
 从ufwlog中筛选出自定义port的所有访问IP和真实地址
 
 ## 使用方式
+```bash
+git clone https://github.com/qqqqqf-q/ufwlog-rust --depth 1
+```
 * 将你的ufw.log放在主文件夹下  
 * 然后
 ```bash
