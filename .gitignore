@@ -1,1 +1,4 @@
 /target
+ufw.log
+*.log
+src/ufw.log

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use lru::LruCache;
 use maxminddb::geoip2;
 use memchr::{memchr, memmem::Finder};
@@ -85,6 +85,49 @@ fn suppress_details() -> bool {
 
 fn set_suppress_details(value: bool) {
     SUPPRESS_DETAIL_OUTPUT.store(value, Ordering::Relaxed);
+}
+
+fn resolve_data_path(preferred: &str) -> Result<PathBuf> {
+    let preferred_path = Path::new(preferred);
+    if preferred_path.exists() {
+        return Ok(preferred_path.to_path_buf());
+    }
+
+    let file_name = preferred_path
+        .file_name()
+        .ok_or_else(|| anyhow!("无效的资源路径: {}", preferred))?
+        .to_owned();
+
+    let mut bases: Vec<PathBuf> = Vec::new();
+    if let Ok(env_dir) = std::env::var("UFWLOG_DATA_DIR") {
+        bases.push(PathBuf::from(env_dir));
+    }
+    if let Ok(current_dir) = std::env::current_dir() {
+        bases.push(current_dir);
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(parent) = exe_path.parent() {
+            bases.push(parent.to_path_buf());
+        }
+    }
+
+    for base in &bases {
+        for ancestor in base.ancestors() {
+            let candidate = ancestor.join(preferred_path);
+            if candidate.exists() {
+                return Ok(candidate);
+            }
+            let alt = ancestor.join(&file_name);
+            if alt.exists() {
+                return Ok(alt);
+            }
+        }
+    }
+
+    Err(anyhow!(
+        "无法定位数据文件: {}。请将文件放在 ./data 下，或设置 UFWLOG_DATA_DIR。",
+        preferred
+    ))
 }
 
 fn main() {
@@ -490,10 +533,14 @@ fn ensure_resources(mode: &SearchMode) -> Result<()> {
     match mode {
         SearchMode::Geoip => {
             GEO_RESOURCES.get_or_try_init(|| -> Result<GeoIpResources> {
-                let reader = maxminddb::Reader::open_readfile(GEO_LITE_PATH)
-                    .with_context(|| format!("无法打开GeoLite2数据库: {}", GEO_LITE_PATH))?;
-                let ipdb_reader = ipdb::Reader::open_file(IPDB_PATH)
-                    .with_context(|| format!("无法打开IPIP数据库: {}", IPDB_PATH))?;
+                let geo_path = resolve_data_path(GEO_LITE_PATH)?;
+                let reader = maxminddb::Reader::open_readfile(&geo_path).with_context(|| {
+                    format!("无法打开GeoLite2数据库: {}", geo_path.display())
+                })?;
+                let ipdb_path = resolve_data_path(IPDB_PATH)?;
+                let ipdb_reader = ipdb::Reader::open_file(&ipdb_path).with_context(|| {
+                    format!("无法打开IPIP数据库: {}", ipdb_path.display())
+                })?;
                 Ok(GeoIpResources {
                     reader: Arc::new(reader),
                     ipdb: Arc::new(Mutex::new(ipdb_reader)),
@@ -505,10 +552,12 @@ fn ensure_resources(mode: &SearchMode) -> Result<()> {
         }
         SearchMode::Czdb => {
             CZDB_RESOURCES.get_or_try_init(|| -> Result<CzdbResources> {
-                let v4 = czdb::Czdb::new(CZDB_V4_PATH, CZDB_KEY)
-                    .with_context(|| format!("无法打开CZDB v4数据库: {}", CZDB_V4_PATH))?;
-                let v6 = czdb::Czdb::new(CZDB_V6_PATH, CZDB_KEY)
-                    .with_context(|| format!("无法打开CZDB v6数据库: {}", CZDB_V6_PATH))?;
+                let v4_path = resolve_data_path(CZDB_V4_PATH)?;
+                let v4 = czdb::Czdb::new(v4_path.to_string_lossy().as_ref(), CZDB_KEY)
+                    .with_context(|| format!("无法打开CZDB v4数据库: {}", v4_path.display()))?;
+                let v6_path = resolve_data_path(CZDB_V6_PATH)?;
+                let v6 = czdb::Czdb::new(v6_path.to_string_lossy().as_ref(), CZDB_KEY)
+                    .with_context(|| format!("无法打开CZDB v6数据库: {}", v6_path.display()))?;
                 Ok(CzdbResources {
                     v4: Arc::new(v4),
                     v6: Arc::new(v6),
@@ -872,7 +921,7 @@ fn extract_ips_from_port(
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let estimated_ips = std::cmp::max(data.len() / 80, 16);
+    let estimated_ips = max(data.len() / 80, 16);
     let mut ipv4_positions: FxHashMap<Vec<u8>, usize> = FxHashMap::default();
     let mut ipv6_positions: FxHashMap<Vec<u8>, usize> = FxHashMap::default();
     ipv4_positions.reserve(estimated_ips);
